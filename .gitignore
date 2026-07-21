@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+
+calibrations/original/*.bin
+calibrations/working/*.bin
+calibrations/candidates/*.bin
+
+logs/*.csv
+audit/*.jsonl

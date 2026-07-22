@@ -22,6 +22,9 @@ from app.core.paths import (
     LOG_ROOT,
 )
 from app.core.report import build_multi_map_report_core
+from app.core.evidence_linking import (
+    build_evidence_linked_recommendation_core,
+)
 from app.core.recommendation_engine import (
     build_calibration_recommendation_report_core,
 )
@@ -100,6 +103,7 @@ with st.sidebar:
             "Calibration proposal",
             "Log diagnostics",
             "Guided recommendations",
+            "Evidence-linked review",
         ],
         horizontal=False,
     )
@@ -168,6 +172,7 @@ if mode not in {
     "Calibration proposal",
     "Log diagnostics",
     "Guided recommendations",
+    "Evidence-linked review",
 }:
     search_context = (selected_xdf, query)
 
@@ -1225,6 +1230,189 @@ elif mode == "Guided recommendations":
         st.info(readiness["policy"])
 
     with tab_json:
+        st.json(report)
+
+
+elif mode == "Evidence-linked review":
+    log_files = list_files(LOG_ROOT, ".csv")
+
+    if not log_files:
+        st.warning("No CSV logger files were found in the logs folder.")
+        st.stop()
+
+    selected_log = st.selectbox(
+        "Logger file",
+        options=log_files,
+        key="evidence_log_file",
+    )
+
+    selected_evidence_bin = st.selectbox(
+        "Calibration BIN",
+        options=bin_files,
+        key="evidence_bin_file",
+    )
+
+    selected_evidence_xdf = st.selectbox(
+        "Calibration definition",
+        options=xdf_files,
+        key="evidence_xdf_file",
+    )
+
+    minimum_duration = st.number_input(
+        "Minimum high-load segment duration (seconds)",
+        min_value=0.5,
+        max_value=20.0,
+        value=1.0,
+        step=0.5,
+        key="evidence_minimum_duration",
+    )
+
+    maximum_maps = st.number_input(
+        "Maximum maps per category",
+        min_value=1,
+        max_value=25,
+        value=6,
+        step=1,
+    )
+
+    run_evidence = st.button(
+        "Build evidence-linked review",
+        type="primary",
+        use_container_width=True,
+    )
+
+    if run_evidence:
+        try:
+            with st.spinner(
+                "Linking log evidence to map cells..."
+            ):
+                report = build_evidence_linked_recommendation_core(
+                    log_name=selected_log,
+                    xdf_name=selected_evidence_xdf,
+                    bin_name=selected_evidence_bin,
+                    minimum_segment_duration_s=float(
+                        minimum_duration
+                    ),
+                    maximum_maps_per_category=int(maximum_maps),
+                )
+            st.session_state.evidence_linked_report = report
+        except Exception as exc:
+            st.error(
+                f"Evidence-linked review failed: {exc}"
+            )
+            st.stop()
+
+    report = st.session_state.get("evidence_linked_report")
+
+    if (
+        report is None
+        or report.get("log_name") != selected_log
+        or report.get("xdf_name") != selected_evidence_xdf
+        or report.get("bin_name") != selected_evidence_bin
+    ):
+        st.info(
+            "Select the log, BIN and XDF, then build the review."
+        )
+        st.stop()
+
+    st.subheader("Evidence-linked calibration review")
+    st.caption(
+        "Every package links a diagnostic finding to a log region and "
+        "the nearest current map cell. No value is changed."
+    )
+
+    summary = report["summary"]
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Packages", summary["package_count"])
+    col2.metric(
+        "Investigation only",
+        summary["investigation_only"],
+    )
+    col3.metric(
+        "Proposal eligible",
+        summary["proposal_eligible"],
+    )
+    col4.metric("No change", summary["no_change"])
+
+    for package in report["packages"]:
+        decision = package["decision"]["decision"]
+
+        with st.expander(
+            f"{package['priority'].upper()} — "
+            f"{package['category']} — {decision}",
+            expanded=package["priority"] == "high",
+        ):
+            st.write(f"**Decision:** `{decision}`")
+            st.write(package["decision"]["reason"])
+
+            if package["segment_contexts"]:
+                st.write("**Affected log regions**")
+                st.dataframe(
+                    pd.DataFrame(package["segment_contexts"]),
+                    use_container_width=True,
+                )
+
+            if package["relevant_map_evidence"]:
+                st.write("**Relevant current map cells**")
+
+                map_rows = []
+
+                for map_item in package["relevant_map_evidence"]:
+                    selected_cell = (
+                        map_item.get("selected_cell") or {}
+                    )
+
+                    map_rows.append(
+                        {
+                            "item_index": map_item["item_index"],
+                            "short_name": map_item.get("short_name"),
+                            "title": map_item.get("title"),
+                            "decoded": map_item["decoded"],
+                            "x_units": (
+                                map_item.get("x_axis", {}).get("units")
+                            ),
+                            "x_target": (
+                                map_item.get("x_axis", {}).get("target")
+                            ),
+                            "nearest_x": (
+                                map_item.get("x_axis", {}).get(
+                                    "nearest_value"
+                                )
+                            ),
+                            "y_units": (
+                                map_item.get("y_axis", {}).get("units")
+                            ),
+                            "y_target": (
+                                map_item.get("y_axis", {}).get("target")
+                            ),
+                            "nearest_y": (
+                                map_item.get("y_axis", {}).get(
+                                    "nearest_value"
+                                )
+                            ),
+                            "current_value": selected_cell.get(
+                                "current_value"
+                            ),
+                            "z_units": map_item.get("z_units"),
+                            "error": map_item.get("error"),
+                        }
+                    )
+
+                st.dataframe(
+                    pd.DataFrame(map_rows),
+                    use_container_width=True,
+                )
+
+            st.write("**Hardware checks**")
+            for item in package["hardware_checks"]:
+                st.write(f"- {item}")
+
+            st.write("**Calibration checks**")
+            for item in package["calibration_checks"]:
+                st.write(f"- {item}")
+
+    with st.expander("Raw evidence-linked report"):
         st.json(report)
 
 else:

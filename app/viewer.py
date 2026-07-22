@@ -16,8 +16,19 @@ import streamlit as st
 from app.core.comparison import compare_xdf_table_core
 from app.core.decoder import read_xdf_table_core
 from app.core.files import list_files
-from app.core.paths import APPROVED_BIN_FOLDERS, DEFINITION_ROOT
+from app.core.paths import (
+    APPROVED_BIN_FOLDERS,
+    DEFINITION_ROOT,
+    LOG_ROOT,
+)
 from app.core.report import build_multi_map_report_core
+from app.core.recommendation_engine import (
+    build_calibration_recommendation_report_core,
+)
+from app.core.log_analysis import (
+    build_log_diagnostic_report_core,
+    read_me7_log_core,
+)
 from app.core.proposals import (
     build_map_proposal_core,
     list_map_proposals_core,
@@ -87,6 +98,8 @@ with st.sidebar:
             "Compare BINs",
             "Multi-map report",
             "Calibration proposal",
+            "Log diagnostics",
+            "Guided recommendations",
         ],
         horizontal=False,
     )
@@ -150,7 +163,12 @@ if not selected_bin or not selected_xdf:
     )
     st.stop()
 
-if mode not in {"Multi-map report", "Calibration proposal"}:
+if mode not in {
+    "Multi-map report",
+    "Calibration proposal",
+    "Log diagnostics",
+    "Guided recommendations",
+}:
     search_context = (selected_xdf, query)
 
     if st.session_state.get("search_context") != search_context:
@@ -845,6 +863,369 @@ elif mode == "Calibration proposal":
                         "Proposal record rejected. No BIN was modified."
                     )
                     st.rerun()
+
+
+elif mode == "Log diagnostics":
+    log_files = list_files(LOG_ROOT, ".csv")
+
+    if not log_files:
+        st.warning("No CSV logger files were found in the logs folder.")
+        st.stop()
+
+    selected_log = st.selectbox(
+        "Logger file",
+        options=log_files,
+    )
+
+    minimum_duration = st.number_input(
+        "Minimum high-load segment duration (seconds)",
+        min_value=0.5,
+        max_value=20.0,
+        value=1.0,
+        step=0.5,
+    )
+
+    run_diagnostics = st.button(
+        "Analyse logger file",
+        type="primary",
+        use_container_width=True,
+    )
+
+    if run_diagnostics:
+        try:
+            with st.spinner("Parsing log and analysing high-load segments..."):
+                report = build_log_diagnostic_report_core(
+                    selected_log,
+                    minimum_segment_duration_s=float(minimum_duration),
+                )
+            st.session_state.log_diagnostic_report = report
+        except Exception as exc:
+            st.error(f"Log analysis failed: {exc}")
+            st.stop()
+
+    report = st.session_state.get("log_diagnostic_report")
+
+    if report is None or report.get("log_name") != selected_log:
+        st.info("Select a log and click **Analyse logger file**.")
+        st.stop()
+
+    summary = report["log_summary"]
+
+    st.subheader("ME7 log diagnostic report")
+    st.caption(
+        "Recommendations below are investigation steps only. "
+        "No map values or proposals are generated."
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Samples", summary["sample_count"])
+    col2.metric("Duration", f"{summary['duration_s']:.1f} s")
+    col3.metric(
+        "Sample rate",
+        (
+            f"{summary['estimated_sample_rate_hz']:.2f} Hz"
+            if summary["estimated_sample_rate_hz"]
+            else "—"
+        ),
+    )
+    col4.metric("High-load segments", len(report["segments"]))
+
+    tab_findings, tab_segments, tab_charts, tab_signals, tab_json = st.tabs(
+        [
+            "Findings",
+            "Segments",
+            "Charts",
+            "Signals",
+            "JSON",
+        ]
+    )
+
+    with tab_findings:
+        if report["findings"]:
+            findings_df = pd.DataFrame(report["findings"])
+            st.dataframe(findings_df, use_container_width=True)
+        else:
+            st.success("No rule-based findings were generated.")
+
+        st.subheader("Investigation recommendations")
+
+        if report["recommendations"]:
+            recommendations_df = pd.DataFrame(
+                report["recommendations"]
+            )
+            st.dataframe(
+                recommendations_df,
+                use_container_width=True,
+            )
+        else:
+            st.info("No investigation recommendations were generated.")
+
+    with tab_segments:
+        if report["segments"]:
+            segment_rows = []
+
+            for segment in report["segments"]:
+                row = {
+                    key: value
+                    for key, value in segment.items()
+                    if key != "metrics"
+                }
+                row.update(
+                    {
+                        key: value
+                        for key, value in segment["metrics"].items()
+                        if key != "ignition_retard"
+                    }
+                )
+                segment_rows.append(row)
+
+            st.dataframe(
+                pd.DataFrame(segment_rows),
+                use_container_width=True,
+            )
+        else:
+            st.info("No high-load segments were detected.")
+
+    with tab_charts:
+        parsed = read_me7_log_core(selected_log)
+        rows = parsed["rows"]
+
+        chart_signals = [
+            signal
+            for signal in (
+                "rpm",
+                "boost_requested_mbar_abs",
+                "boost_actual_mbar_abs",
+                "load_requested_pct",
+                "load_actual_pct",
+                "lambda_requested",
+                "lambda_actual",
+                "wastegate_duty_pct",
+                "throttle_pct",
+            )
+            if signal in parsed["available_signals"]
+        ]
+
+        if chart_signals:
+            chart_data = {
+                "time_s": [row["time_s"] for row in rows]
+            }
+
+            for signal in chart_signals:
+                chart_data[signal] = [
+                    row.get(signal)
+                    for row in rows
+                ]
+
+            chart_df = pd.DataFrame(chart_data)
+            selected_signals = st.multiselect(
+                "Signals",
+                options=chart_signals,
+                default=chart_signals[:4],
+            )
+
+            if selected_signals:
+                figure = px.line(
+                    chart_df,
+                    x="time_s",
+                    y=selected_signals,
+                    title=selected_log,
+                )
+                st.plotly_chart(figure, use_container_width=True)
+        else:
+            st.info("No chartable standardized signals were found.")
+
+    with tab_signals:
+        st.write("Standardized signals detected:")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {"signal": signal}
+                    for signal in summary["available_signals"]
+                ]
+            ),
+            use_container_width=True,
+        )
+
+    with tab_json:
+        st.json(report)
+
+
+elif mode == "Guided recommendations":
+    log_files = list_files(LOG_ROOT, ".csv")
+
+    if not log_files:
+        st.warning("No CSV logger files were found in the logs folder.")
+        st.stop()
+
+    selected_log = st.selectbox(
+        "Logger file",
+        options=log_files,
+        key="guided_log_file",
+    )
+
+    selected_recommendation_xdf = st.selectbox(
+        "Calibration definition",
+        options=xdf_files,
+        key="guided_xdf_file",
+    )
+
+    minimum_duration = st.number_input(
+        "Minimum high-load segment duration (seconds)",
+        min_value=0.5,
+        max_value=20.0,
+        value=1.0,
+        step=0.5,
+        key="guided_minimum_duration",
+    )
+
+    run_recommendations = st.button(
+        "Build guided recommendation report",
+        type="primary",
+        use_container_width=True,
+    )
+
+    if run_recommendations:
+        try:
+            with st.spinner(
+                "Connecting diagnostic evidence to calibration maps..."
+            ):
+                guided_report = (
+                    build_calibration_recommendation_report_core(
+                        log_name=selected_log,
+                        xdf_name=selected_recommendation_xdf,
+                        minimum_segment_duration_s=float(
+                            minimum_duration
+                        ),
+                    )
+                )
+            st.session_state.guided_recommendation_report = (
+                guided_report
+            )
+        except Exception as exc:
+            st.error(
+                f"Guided recommendation generation failed: {exc}"
+            )
+            st.stop()
+
+    report = st.session_state.get(
+        "guided_recommendation_report"
+    )
+
+    if (
+        report is None
+        or report.get("log_name") != selected_log
+        or report.get("xdf_name") != selected_recommendation_xdf
+    ):
+        st.info(
+            "Select the logger file and XDF, then build the report."
+        )
+        st.stop()
+
+    st.subheader("Guided calibration recommendations")
+    st.caption(
+        "This report ranks investigation steps and relevant maps. "
+        "It does not calculate exact values or create proposals."
+    )
+
+    readiness = report["exact_value_readiness"]
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("High-load segments", report["segment_count"])
+    col2.metric(
+        "Recommendation groups",
+        len(report["recommendation_groups"]),
+    )
+    col3.metric(
+        "Ready for exact values",
+        "Yes" if readiness["ready"] else "No",
+    )
+
+    if not readiness["ready"]:
+        st.warning(
+            "Exact-value recommendations are currently blocked: "
+            + " ".join(readiness["reasons_not_ready"])
+        )
+
+    tab_priorities, tab_maps, tab_measurements, tab_json = st.tabs(
+        [
+            "Priorities",
+            "Relevant maps",
+            "Next measurements",
+            "JSON",
+        ]
+    )
+
+    with tab_priorities:
+        if not report["recommendation_groups"]:
+            st.info("No recommendation groups were generated.")
+        else:
+            for group in report["recommendation_groups"]:
+                with st.expander(
+                    f"{group['priority'].upper()} — "
+                    f"{group['category']}",
+                    expanded=group["priority"] == "high",
+                ):
+                    st.write("**Observed findings**")
+                    st.dataframe(
+                        pd.DataFrame(group["findings"]),
+                        use_container_width=True,
+                    )
+
+                    if group["hardware_checks"]:
+                        st.write("**Hardware checks**")
+                        for item in group["hardware_checks"]:
+                            st.write(f"- {item}")
+
+                    if group["calibration_checks"]:
+                        st.write("**Calibration checks**")
+                        for item in group["calibration_checks"]:
+                            st.write(f"- {item}")
+
+    with tab_maps:
+        map_rows = []
+
+        for group in report["recommendation_groups"]:
+            for map_item in group[
+                "relevant_maps_found_in_xdf"
+            ]:
+                map_rows.append(
+                    {
+                        "category": group["category"],
+                        "priority": group["priority"],
+                        "item_index": map_item["item_index"],
+                        "item_type": map_item["item_type"],
+                        "short_name": map_item["short_name"],
+                        "title": map_item["title"],
+                        "matched_queries": ", ".join(
+                            map_item["matched_queries"]
+                        ),
+                    }
+                )
+
+        if map_rows:
+            st.dataframe(
+                pd.DataFrame(map_rows),
+                use_container_width=True,
+            )
+        else:
+            st.info(
+                "No relevant map names were found in the selected XDF."
+            )
+
+    with tab_measurements:
+        st.write(
+            "Collect the following evidence before requesting exact "
+            "map-value recommendations:"
+        )
+
+        for item in report["next_measurement_plan"]:
+            st.write(f"- {item}")
+
+        st.info(readiness["policy"])
+
+    with tab_json:
+        st.json(report)
 
 else:
     if not comparison_bin:

@@ -16,6 +16,15 @@ from app.core.decoder import (
 )
 from app.core.comparison import compare_xdf_table_core
 from app.core.report import build_multi_map_report_core
+from app.core.recommendation_engine import (
+    build_calibration_recommendation_report_core,
+)
+from app.core.log_analysis import (
+    build_log_diagnostic_report_core,
+    detect_high_load_segments_core,
+    inspect_me7_log_structure_core,
+    read_me7_log_core,
+)
 from app.core.proposals import (
     build_map_proposal_core,
     list_map_proposals_core,
@@ -325,6 +334,81 @@ def set_map_proposal_status(
         new_status=new_status,
         actor=actor,
         note=note,
+    )
+
+
+@mcp.tool()
+def inspect_me7_log_structure(
+    log_name: str,
+) -> dict[str, Any]:
+    """Inspect VisualME7Logger headers and signal definitions."""
+    return inspect_me7_log_structure_core(log_name)
+
+
+@mcp.tool()
+def read_me7_log(
+    log_name: str,
+) -> dict[str, Any]:
+    """
+    Parse a VisualME7Logger CSV into standardized internal signals.
+
+    This operation is read-only.
+    """
+    return read_me7_log_core(log_name)
+
+
+@mcp.tool()
+def detect_high_load_segments(
+    log_name: str,
+    minimum_pedal_pct: float = 70.0,
+    minimum_throttle_pct: float = 60.0,
+    minimum_rpm: float = 1800.0,
+    minimum_load_pct: float = 80.0,
+    minimum_duration_s: float = 1.0,
+) -> dict[str, Any]:
+    """Detect high-load acceleration segments in a logger file."""
+    return detect_high_load_segments_core(
+        log_name=log_name,
+        minimum_pedal_pct=minimum_pedal_pct,
+        minimum_throttle_pct=minimum_throttle_pct,
+        minimum_rpm=minimum_rpm,
+        minimum_load_pct=minimum_load_pct,
+        minimum_duration_s=minimum_duration_s,
+    )
+
+
+@mcp.tool()
+def build_log_diagnostic_report(
+    log_name: str,
+    minimum_segment_duration_s: float = 1.0,
+) -> dict[str, Any]:
+    """
+    Build an evidence-based ME7 logger diagnostic report.
+
+    Recommendations are investigation steps only. No map values are
+    proposed and no BIN is modified.
+    """
+    return build_log_diagnostic_report_core(
+        log_name=log_name,
+        minimum_segment_duration_s=minimum_segment_duration_s,
+    )
+
+
+@mcp.tool()
+def build_calibration_recommendation_report(
+    log_name: str,
+    xdf_name: str,
+    minimum_segment_duration_s: float = 1.0,
+) -> dict[str, Any]:
+    """
+    Connect logger findings to relevant hardware and calibration checks.
+
+    No exact map values are calculated and no proposal or BIN is created.
+    """
+    return build_calibration_recommendation_report_core(
+        log_name=log_name,
+        xdf_name=xdf_name,
+        minimum_segment_duration_s=minimum_segment_duration_s,
     )
 
 

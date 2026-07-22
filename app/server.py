@@ -36,6 +36,7 @@ from app.core.xdf import (
     list_xdf_items_core,
     list_xdf_top_level_elements_core,
     search_xdf_items_core,
+    compare_xdf_table_core,
 )
 
 mcp = FastMCP("Audi S3 Calibration Assistant")
@@ -194,6 +195,29 @@ def read_xdf_table(
 ) -> dict[str, Any]:
     return read_xdf_table_core(
         xdf_name, bin_name, item_index, item_type
+    )
+
+@mcp.tool()
+def compare_xdf_table(
+    xdf_name: str,
+    reference_bin: str,
+    comparison_bin: str,
+    item_index: int,
+    item_type: str = "all",
+    change_tolerance: float = 1e-9,
+) -> dict[str, Any]:
+    """
+    Compare one XDF table across two approved BIN files.
+
+    This operation is read-only.
+    """
+    return compare_xdf_table_core(
+        xdf_name=xdf_name,
+        reference_bin=reference_bin,
+        comparison_bin=comparison_bin,
+        item_index=item_index,
+        item_type=item_type,
+        change_tolerance=change_tolerance,
     )
 
 

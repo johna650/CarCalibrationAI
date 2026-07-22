@@ -14,6 +14,9 @@ from app.core.decoder import (
     decode_xdf_table_preview_core,
     read_xdf_table_core,
 )
+from app.core.comparison import compare_xdf_table_core
+from app.core.report import build_multi_map_report_core
+
 from app.core.files import (
     compare_bin_files_core,
     get_bin_metadata_core,
@@ -36,7 +39,6 @@ from app.core.xdf import (
     list_xdf_items_core,
     list_xdf_top_level_elements_core,
     search_xdf_items_core,
-    compare_xdf_table_core,
 )
 
 mcp = FastMCP("Audi S3 Calibration Assistant")
@@ -217,6 +219,26 @@ def compare_xdf_table(
         comparison_bin=comparison_bin,
         item_index=item_index,
         item_type=item_type,
+        change_tolerance=change_tolerance,
+    )
+
+
+@mcp.tool()
+def build_multi_map_report(
+    xdf_name: str,
+    reference_bin: str,
+    comparison_bin: str,
+    item_indices: list[int] | None = None,
+    maximum_maps: int = 500,
+    change_tolerance: float = 1e-9,
+) -> dict[str, Any]:
+    """Build a read-only comparison report across multiple XDF tables."""
+    return build_multi_map_report_core(
+        xdf_name=xdf_name,
+        reference_bin=reference_bin,
+        comparison_bin=comparison_bin,
+        item_indices=item_indices,
+        maximum_maps=maximum_maps,
         change_tolerance=change_tolerance,
     )
 

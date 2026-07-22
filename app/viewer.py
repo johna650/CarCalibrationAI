@@ -22,6 +22,9 @@ from app.core.paths import (
     LOG_ROOT,
 )
 from app.core.report import build_multi_map_report_core
+from app.core.diagnostic_workspace import (
+    build_diagnostic_case_workspace_core,
+)
 from app.core.evidence_linking import (
     build_evidence_linked_recommendation_core,
 )
@@ -103,6 +106,7 @@ with st.sidebar:
             "Calibration proposal",
             "Log diagnostics",
             "Guided recommendations",
+            "Diagnostic workspace",
             "Evidence-linked review",
         ],
         horizontal=False,
@@ -172,6 +176,7 @@ if mode not in {
     "Calibration proposal",
     "Log diagnostics",
     "Guided recommendations",
+    "Diagnostic workspace",
     "Evidence-linked review",
 }:
     search_context = (selected_xdf, query)
@@ -1414,6 +1419,437 @@ elif mode == "Evidence-linked review":
 
     with st.expander("Raw evidence-linked report"):
         st.json(report)
+
+
+elif mode == "Diagnostic workspace":
+    log_files = list_files(LOG_ROOT, ".csv")
+
+    if not log_files:
+        st.warning("No CSV logger files were found in the logs folder.")
+        st.stop()
+
+    st.subheader("Diagnostic Case Workspace")
+    st.caption(
+        "Select the source files once, choose a pull, and review the "
+        "evidence, maps and next action in one place."
+    )
+
+    setup_col1, setup_col2, setup_col3 = st.columns(3)
+
+    with setup_col1:
+        selected_case_log = st.selectbox(
+            "Logger file",
+            options=log_files,
+            key="case_log",
+        )
+
+    with setup_col2:
+        selected_case_bin = st.selectbox(
+            "Calibration BIN",
+            options=bin_files,
+            key="case_bin",
+        )
+
+    with setup_col3:
+        selected_case_xdf = st.selectbox(
+            "Calibration definition",
+            options=xdf_files,
+            key="case_xdf",
+        )
+
+    advanced = st.expander("Analysis settings")
+
+    with advanced:
+        settings_col1, settings_col2 = st.columns(2)
+
+        with settings_col1:
+            minimum_duration = st.number_input(
+                "Minimum segment duration (seconds)",
+                min_value=0.5,
+                max_value=20.0,
+                value=1.0,
+                step=0.5,
+                key="case_min_duration",
+            )
+
+        with settings_col2:
+            maximum_maps = st.number_input(
+                "Maximum maps per category",
+                min_value=1,
+                max_value=15,
+                value=5,
+                step=1,
+                key="case_max_maps",
+            )
+
+    build_case = st.button(
+        "Build Diagnostic Case",
+        type="primary",
+        use_container_width=True,
+    )
+
+    case_context = (
+        selected_case_log,
+        selected_case_bin,
+        selected_case_xdf,
+        float(minimum_duration),
+        int(maximum_maps),
+    )
+
+    if build_case:
+        try:
+            with st.spinner("Building the diagnostic case..."):
+                case = build_diagnostic_case_workspace_core(
+                    log_name=selected_case_log,
+                    xdf_name=selected_case_xdf,
+                    bin_name=selected_case_bin,
+                    minimum_segment_duration_s=float(
+                        minimum_duration
+                    ),
+                    maximum_maps_per_category=int(maximum_maps),
+                )
+            st.session_state.diagnostic_case = case
+            st.session_state.diagnostic_case_context = case_context
+        except Exception as exc:
+            st.error(f"Diagnostic case generation failed: {exc}")
+            st.stop()
+
+    case = st.session_state.get("diagnostic_case")
+    stored_context = st.session_state.get(
+        "diagnostic_case_context"
+    )
+
+    if case is None or stored_context != case_context:
+        st.info("Select the files and click **Build Diagnostic Case**.")
+        st.stop()
+
+    summary = case["summary"]
+    log_summary = case["log_summary"]
+
+    metric1, metric2, metric3, metric4, metric5 = st.columns(5)
+    metric1.metric("Samples", log_summary["sample_count"])
+    metric2.metric("Duration", f"{log_summary['duration_s']:.1f} s")
+    metric3.metric("Detected pulls", summary["segment_count"])
+    metric4.metric(
+        "Hardware/diagnostic first",
+        summary["investigation_only"],
+    )
+    metric5.metric(
+        "Proposal eligible",
+        summary["proposal_eligible"],
+    )
+
+    if case["top_actions"]:
+        st.subheader("Top actions")
+
+        for action in case["top_actions"]:
+            if action["decision"] == "investigation_only":
+                st.warning(
+                    f"**{action['category']} — "
+                    f"{action['priority'].upper()}**: "
+                    f"{action['action']}"
+                )
+            elif (
+                action["decision"]
+                == "conservative_proposal_eligible"
+            ):
+                st.success(
+                    f"**{action['category']}**: {action['action']}"
+                )
+            else:
+                st.info(
+                    f"**{action['category']}**: {action['action']}"
+                )
+
+    segments = case["segments"]
+
+    if not segments:
+        st.warning(
+            "No qualifying pull was detected. Use Log diagnostics to "
+            "inspect thresholds or record a cleaner pull."
+        )
+        st.stop()
+
+    segment_labels = [
+        (
+            f"Pull {segment['segment_id']} — "
+            f"{segment['context']['rpm']['minimum']:.0f}–"
+            f"{segment['context']['rpm']['maximum']:.0f} rpm — "
+            f"{segment['overall_decision']}"
+        )
+        for segment in segments
+    ]
+
+    selected_segment_label = st.selectbox(
+        "Selected pull",
+        options=segment_labels,
+    )
+    selected_segment = segments[
+        segment_labels.index(selected_segment_label)
+    ]
+    context = selected_segment["context"]
+
+    decision = selected_segment["overall_decision"]
+
+    if decision == "investigation_only":
+        st.error("Decision: Hardware or diagnostic checks first")
+    elif decision == "conservative_proposal_eligible":
+        st.success("Decision: Eligible for a conservative proposal review")
+    else:
+        st.info("Decision: No calibration change currently justified")
+
+    context_col1, context_col2, context_col3, context_col4 = st.columns(4)
+
+    context_col1.metric(
+        "RPM range",
+        (
+            f"{context['rpm']['minimum']:.0f}–"
+            f"{context['rpm']['maximum']:.0f}"
+        ),
+    )
+    context_col2.metric(
+        "Actual load",
+        (
+            f"{context['load_actual_pct']['minimum']:.1f}–"
+            f"{context['load_actual_pct']['maximum']:.1f}%"
+            if context["load_actual_pct"]["minimum"] is not None
+            else "—"
+        ),
+    )
+    context_col3.metric(
+        "Boost actual",
+        (
+            f"{context['boost_actual_mbar_abs']['maximum']:.0f} mbar abs"
+            if context["boost_actual_mbar_abs"]["maximum"] is not None
+            else "—"
+        ),
+    )
+    context_col4.metric(
+        "Lambda actual",
+        (
+            f"{context['lambda_actual']['minimum']:.3f}–"
+            f"{context['lambda_actual']['maximum']:.3f}"
+            if context["lambda_actual"]["minimum"] is not None
+            else "—"
+        ),
+    )
+
+    tab_overview, tab_findings, tab_maps, tab_actions, tab_advanced = st.tabs(
+        [
+            "Overview",
+            "Findings",
+            "Relevant maps",
+            "Next actions",
+            "Advanced",
+        ]
+    )
+
+    with tab_overview:
+        overview_rows = []
+
+        for package in selected_segment["packages"]:
+            overview_rows.append(
+                {
+                    "category": package["category"],
+                    "priority": package["priority"],
+                    "decision": package["decision"]["decision"],
+                    "reason": package["decision"]["reason"],
+                    "findings": len(package["findings"]),
+                    "linked_maps": len(
+                        package["relevant_map_evidence"]
+                    ),
+                }
+            )
+
+        st.dataframe(
+            pd.DataFrame(overview_rows),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    with tab_findings:
+        finding_rows = []
+
+        for package in selected_segment["packages"]:
+            for finding in package["findings"]:
+                finding_rows.append(
+                    {
+                        "category": package["category"],
+                        "priority": package["priority"],
+                        "severity": finding.get("severity"),
+                        "confidence": finding.get("confidence"),
+                        "observation": finding.get("observation"),
+                    }
+                )
+
+        if finding_rows:
+            st.dataframe(
+                pd.DataFrame(finding_rows),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("No findings are linked to this pull.")
+
+    with tab_maps:
+        map_rows = []
+
+        for package in selected_segment["packages"]:
+            for map_item in package["relevant_map_evidence"]:
+                selected_cell = map_item.get("selected_cell") or {}
+
+                map_rows.append(
+                    {
+                        "category": package["category"],
+                        "priority": package["priority"],
+                        "item_index": map_item["item_index"],
+                        "map": (
+                            map_item.get("short_name")
+                            or map_item.get("title")
+                        ),
+                        "nearest_x": map_item.get(
+                            "x_axis", {}
+                        ).get("nearest_value"),
+                        "x_units": map_item.get(
+                            "x_axis", {}
+                        ).get("units"),
+                        "nearest_y": map_item.get(
+                            "y_axis", {}
+                        ).get("nearest_value"),
+                        "y_units": map_item.get(
+                            "y_axis", {}
+                        ).get("units"),
+                        "current_value": selected_cell.get(
+                            "current_value"
+                        ),
+                        "z_units": map_item.get("z_units"),
+                        "decoded": map_item.get("decoded"),
+                    }
+                )
+
+        if map_rows:
+            maps_df = pd.DataFrame(map_rows)
+            st.dataframe(
+                maps_df,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            selected_map_label = st.selectbox(
+                "Inspect linked map",
+                options=[
+                    (
+                        f"{row['item_index']} — "
+                        f"{row['map']} — {row['category']}"
+                    )
+                    for row in map_rows
+                ],
+            )
+
+            selected_map_row = map_rows[
+                [
+                    (
+                        f"{row['item_index']} — "
+                        f"{row['map']} — {row['category']}"
+                    )
+                    for row in map_rows
+                ].index(selected_map_label)
+            ]
+
+            try:
+                selected_map_data = read_xdf_table_core(
+                    selected_case_xdf,
+                    selected_case_bin,
+                    int(selected_map_row["item_index"]),
+                    item_type="all",
+                )
+
+                map_x = selected_map_data["x_axis"]["values"]
+                map_y = selected_map_data["y_axis"]["values"]
+                map_z = selected_map_data["z_matrix"]
+
+                if len(map_y) == 1:
+                    figure = px.line(
+                        x=map_x,
+                        y=map_z[0],
+                        markers=True,
+                        labels={
+                            "x": (
+                                selected_map_data["x_axis"][
+                                    "metadata"
+                                ].get("units")
+                                or "X"
+                            ),
+                            "y": (
+                                selected_map_data["z_axis"][
+                                    "metadata"
+                                ].get("units")
+                                or "Value"
+                            ),
+                        },
+                        title=selected_map_data.get("title"),
+                    )
+
+                    if selected_map_row["nearest_x"] is not None:
+                        figure.add_vline(
+                            x=selected_map_row["nearest_x"],
+                            line_dash="dash",
+                        )
+
+                    st.plotly_chart(
+                        figure,
+                        use_container_width=True,
+                    )
+                else:
+                    figure = px.imshow(
+                        map_z,
+                        x=map_x,
+                        y=map_y,
+                        aspect="auto",
+                        text_auto=True,
+                        title=selected_map_data.get("title"),
+                    )
+                    st.plotly_chart(
+                        figure,
+                        use_container_width=True,
+                    )
+
+            except Exception as exc:
+                st.warning(f"Map preview unavailable: {exc}")
+        else:
+            st.info("No linked maps were decoded for this pull.")
+
+    with tab_actions:
+        action_rows = []
+
+        for package in selected_segment["packages"]:
+            for check in package["hardware_checks"]:
+                action_rows.append(
+                    {
+                        "category": package["category"],
+                        "type": "Hardware",
+                        "action": check,
+                    }
+                )
+
+            for check in package["calibration_checks"]:
+                action_rows.append(
+                    {
+                        "category": package["category"],
+                        "type": "Calibration",
+                        "action": check,
+                    }
+                )
+
+        if action_rows:
+            st.dataframe(
+                pd.DataFrame(action_rows),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    with tab_advanced:
+        st.json(selected_segment)
 
 else:
     if not comparison_bin:

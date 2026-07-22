@@ -16,6 +16,9 @@ from app.core.decoder import (
 )
 from app.core.comparison import compare_xdf_table_core
 from app.core.report import build_multi_map_report_core
+from app.core.diagnostic_workspace import (
+    build_diagnostic_case_workspace_core,
+)
 from app.core.evidence_linking import (
     build_evidence_linked_recommendation_core,
 )
@@ -429,6 +432,28 @@ def build_evidence_linked_recommendation(
     No exact values, proposal or BIN are generated.
     """
     return build_evidence_linked_recommendation_core(
+        log_name=log_name,
+        xdf_name=xdf_name,
+        bin_name=bin_name,
+        minimum_segment_duration_s=minimum_segment_duration_s,
+        maximum_maps_per_category=maximum_maps_per_category,
+    )
+
+
+@mcp.tool()
+def build_diagnostic_case_workspace(
+    log_name: str,
+    xdf_name: str,
+    bin_name: str,
+    minimum_segment_duration_s: float = 1.0,
+    maximum_maps_per_category: int = 5,
+) -> dict[str, Any]:
+    """
+    Build one unified read-only diagnostic case.
+
+    No exact values, proposals or BIN writes are generated.
+    """
+    return build_diagnostic_case_workspace_core(
         log_name=log_name,
         xdf_name=xdf_name,
         bin_name=bin_name,

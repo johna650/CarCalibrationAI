@@ -16,6 +16,13 @@ from app.core.decoder import (
 )
 from app.core.comparison import compare_xdf_table_core
 from app.core.report import build_multi_map_report_core
+from app.core.knowledge import (
+    ingest_knowledge_document_core,
+    list_knowledge_documents_core,
+    read_knowledge_document_core,
+    read_knowledge_section_core,
+    search_knowledge_core,
+)
 from app.core.diagnostic_workspace import (
     build_diagnostic_case_workspace_core,
 )
@@ -460,6 +467,64 @@ def build_diagnostic_case_workspace(
         minimum_segment_duration_s=minimum_segment_duration_s,
         maximum_maps_per_category=maximum_maps_per_category,
     )
+
+
+@mcp.tool()
+def ingest_knowledge_document(
+    source_path: str,
+    title: str | None = None,
+    source_name: str | None = None,
+    authority_level: int = 3,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Extract and persistently index a local technical document."""
+    return ingest_knowledge_document_core(
+        source_path=source_path,
+        title=title,
+        source_name=source_name,
+        authority_level=authority_level,
+        notes=notes,
+    )
+
+
+@mcp.tool()
+def list_knowledge_documents() -> dict[str, Any]:
+    """List documents in the persistent local knowledge index."""
+    return list_knowledge_documents_core()
+
+
+@mcp.tool()
+def read_knowledge_document(
+    document_id: int,
+    include_sections: bool = False,
+) -> dict[str, Any]:
+    """Read metadata and optionally all indexed sections."""
+    return read_knowledge_document_core(
+        document_id=document_id,
+        include_sections=include_sections,
+    )
+
+
+@mcp.tool()
+def search_knowledge(
+    query: str,
+    maximum_results: int = 10,
+    maximum_authority_level: int = 5,
+) -> dict[str, Any]:
+    """Search indexed knowledge and return source citations."""
+    return search_knowledge_core(
+        query=query,
+        maximum_results=maximum_results,
+        maximum_authority_level=maximum_authority_level,
+    )
+
+
+@mcp.tool()
+def read_knowledge_section(
+    section_id: int,
+) -> dict[str, Any]:
+    """Read one indexed source section and its citation metadata."""
+    return read_knowledge_section_core(section_id)
 
 
 if __name__ == "__main__":

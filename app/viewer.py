@@ -22,6 +22,14 @@ from app.core.paths import (
     LOG_ROOT,
 )
 from app.core.report import build_multi_map_report_core
+from app.core.knowledge import (
+    AUTHORITY_LEVELS,
+    KNOWLEDGE_FILES_ROOT,
+    ingest_knowledge_document_core,
+    list_knowledge_documents_core,
+    read_knowledge_section_core,
+    search_knowledge_core,
+)
 from app.core.diagnostic_workspace import (
     build_diagnostic_case_workspace_core,
 )
@@ -106,6 +114,7 @@ with st.sidebar:
             "Calibration proposal",
             "Log diagnostics",
             "Guided recommendations",
+            "Knowledge library",
             "Diagnostic workspace",
             "Evidence-linked review",
         ],
@@ -176,6 +185,7 @@ if mode not in {
     "Calibration proposal",
     "Log diagnostics",
     "Guided recommendations",
+    "Knowledge library",
     "Diagnostic workspace",
     "Evidence-linked review",
 }:
@@ -1420,6 +1430,249 @@ elif mode == "Evidence-linked review":
     with st.expander("Raw evidence-linked report"):
         st.json(report)
 
+
+
+elif mode == "Knowledge library":
+    st.subheader("Persistent Knowledge Library")
+    st.caption(
+        "Documents are indexed once and stored locally for later search "
+        "and recommendation grounding."
+    )
+
+    upload_tab, search_tab, library_tab = st.tabs(
+        ["Add document", "Search knowledge", "Indexed documents"]
+    )
+
+    with upload_tab:
+        uploaded_file = st.file_uploader(
+            "Technical document",
+            type=["pdf", "docx", "txt", "md"],
+            accept_multiple_files=False,
+        )
+
+        metadata_col1, metadata_col2 = st.columns(2)
+
+        with metadata_col1:
+            document_title = st.text_input(
+                "Document title",
+                value="",
+            )
+            source_name = st.text_input(
+                "Source or publisher",
+                value="",
+            )
+
+        with metadata_col2:
+            authority_level = st.selectbox(
+                "Authority level",
+                options=sorted(AUTHORITY_LEVELS),
+                format_func=lambda level: (
+                    f"{level} — {AUTHORITY_LEVELS[level]}"
+                ),
+                index=2,
+            )
+            notes = st.text_area(
+                "Notes",
+                height=100,
+            )
+
+        if st.button(
+            "Index document",
+            type="primary",
+            use_container_width=True,
+        ):
+            if uploaded_file is None:
+                st.warning("Select a document first.")
+            else:
+                try:
+                    KNOWLEDGE_FILES_ROOT.mkdir(
+                        parents=True,
+                        exist_ok=True,
+                    )
+                    temporary_path = (
+                        KNOWLEDGE_FILES_ROOT
+                        / f"_upload_{uploaded_file.name}"
+                    )
+                    temporary_path.write_bytes(
+                        uploaded_file.getbuffer()
+                    )
+
+                    with st.spinner(
+                        "Extracting and indexing document..."
+                    ):
+                        result = ingest_knowledge_document_core(
+                            source_path=str(temporary_path),
+                            title=(
+                                document_title.strip()
+                                or Path(uploaded_file.name).stem
+                            ),
+                            source_name=(
+                                source_name.strip() or None
+                            ),
+                            authority_level=int(authority_level),
+                            notes=notes.strip() or None,
+                        )
+
+                    temporary_path.unlink(
+                        missing_ok=True
+                    )
+
+                    if result["status"] == "already_indexed":
+                        st.info(
+                            "This exact file is already indexed."
+                        )
+                    else:
+                        document = result["document"]
+                        st.success(
+                            f"Indexed {document['section_count']} "
+                            f"searchable sections."
+                        )
+
+                except Exception as exc:
+                    try:
+                        temporary_path.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    st.error(f"Document indexing failed: {exc}")
+
+    with search_tab:
+        search_query = st.text_input(
+            "Search query",
+            placeholder=(
+                "Example: ME7 boost pressure control wastegate duty"
+            ),
+        )
+
+        search_col1, search_col2 = st.columns(2)
+
+        with search_col1:
+            maximum_results = st.slider(
+                "Maximum results",
+                min_value=1,
+                max_value=30,
+                value=10,
+            )
+
+        with search_col2:
+            maximum_authority = st.selectbox(
+                "Include sources up to authority level",
+                options=sorted(AUTHORITY_LEVELS),
+                index=4,
+                format_func=lambda level: (
+                    f"{level} — {AUTHORITY_LEVELS[level]}"
+                ),
+            )
+
+        if st.button(
+            "Search indexed knowledge",
+            use_container_width=True,
+        ):
+            if not search_query.strip():
+                st.warning("Enter a search query.")
+            else:
+                try:
+                    results = search_knowledge_core(
+                        query=search_query,
+                        maximum_results=int(maximum_results),
+                        maximum_authority_level=int(
+                            maximum_authority
+                        ),
+                    )
+                    st.session_state.knowledge_search_results = (
+                        results
+                    )
+                except Exception as exc:
+                    st.error(f"Knowledge search failed: {exc}")
+
+        results = st.session_state.get(
+            "knowledge_search_results"
+        )
+
+        if results:
+            st.write(
+                f"Found {results['result_count']} relevant sections."
+            )
+
+            for item in results["results"]:
+                page_text = (
+                    f"page {item['page_number']}"
+                    if item["page_number"] is not None
+                    else (
+                        item["section_title"]
+                        or f"section {item['section_index']}"
+                    )
+                )
+
+                with st.expander(
+                    f"Authority {item['authority_level']} — "
+                    f"{item['title']} — {page_text}"
+                ):
+                    st.markdown(item["snippet"])
+                    st.caption(
+                        f"File: {item['filename']} | "
+                        f"Source: {item['source_name'] or 'Not specified'}"
+                    )
+
+                    if st.button(
+                        "Open full indexed section",
+                        key=f"open_section_{item['section_id']}",
+                    ):
+                        full_section = (
+                            read_knowledge_section_core(
+                                item["section_id"]
+                            )
+                        )
+                        st.session_state.open_knowledge_section = (
+                            full_section
+                        )
+
+            open_section = st.session_state.get(
+                "open_knowledge_section"
+            )
+
+            if open_section:
+                st.divider()
+                st.write("### Full indexed section")
+                st.write(open_section["text"])
+                st.caption(
+                    f"{open_section['filename']} | "
+                    f"Page: "
+                    f"{open_section['page_number'] or 'N/A'} | "
+                    f"Authority: "
+                    f"{open_section['authority_level']}"
+                )
+
+    with library_tab:
+        try:
+            library = list_knowledge_documents_core()
+        except Exception as exc:
+            st.error(f"Could not read knowledge library: {exc}")
+            st.stop()
+
+        st.metric(
+            "Indexed documents",
+            library["document_count"],
+        )
+
+        if library["documents"]:
+            library_df = pd.DataFrame(library["documents"])
+            display_columns = [
+                "document_id",
+                "title",
+                "source_name",
+                "filename",
+                "authority_level",
+                "section_count",
+                "character_count",
+                "updated_at",
+            ]
+            st.dataframe(
+                library_df[display_columns],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("No documents have been indexed yet.")
 
 elif mode == "Diagnostic workspace":
     log_files = list_files(LOG_ROOT, ".csv")

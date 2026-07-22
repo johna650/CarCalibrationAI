@@ -18,6 +18,13 @@ from app.core.decoder import read_xdf_table_core
 from app.core.files import list_files
 from app.core.paths import APPROVED_BIN_FOLDERS, DEFINITION_ROOT
 from app.core.report import build_multi_map_report_core
+from app.core.proposals import (
+    build_map_proposal_core,
+    list_map_proposals_core,
+    read_map_proposal_core,
+    save_map_proposal_core,
+    set_map_proposal_status_core,
+)
 from app.core.xdf import search_xdf_items_core
 
 
@@ -75,7 +82,12 @@ with st.sidebar:
 
     mode = st.radio(
         "Mode",
-        options=["Single BIN", "Compare BINs", "Multi-map report"],
+        options=[
+            "Single BIN",
+            "Compare BINs",
+            "Multi-map report",
+            "Calibration proposal",
+        ],
         horizontal=False,
     )
 
@@ -138,7 +150,7 @@ if not selected_bin or not selected_xdf:
     )
     st.stop()
 
-if mode != "Multi-map report":
+if mode not in {"Multi-map report", "Calibration proposal"}:
     search_context = (selected_xdf, query)
 
     if st.session_state.get("search_context") != search_context:
@@ -500,6 +512,339 @@ if mode != "Multi-map report":
 
         with tab_raw:
             st.json(comparison)
+
+
+elif mode == "Calibration proposal":
+    search_context = (selected_xdf, query, "proposal")
+
+    if st.session_state.get("search_context") != search_context:
+        st.session_state.search_context = search_context
+        st.session_state.matches = []
+        st.session_state.pop("proposal_preview", None)
+
+    if search_clicked or (query and not st.session_state.get("matches")):
+        try:
+            result = search_xdf_items_core(
+                selected_xdf,
+                query,
+                item_type="all",
+                maximum_results=100,
+            )
+            st.session_state.matches = result["results"]
+        except Exception as exc:
+            st.error(str(exc))
+            st.stop()
+
+    matches = st.session_state.get("matches", [])
+
+    if not matches:
+        st.info("Search for a map, for example LDRXN.")
+        st.stop()
+
+    labels = [
+        f"{item['item_index']} — {item.get('title') or '(untitled)'}"
+        for item in matches
+    ]
+
+    selected_label = st.selectbox("Proposal map", options=labels)
+    selected_item = matches[labels.index(selected_label)]
+
+    if selected_item.get("item_type") != "XDFTABLE":
+        st.warning("Calibration proposals currently support XDFTABLE items.")
+        st.stop()
+
+    item_index = selected_item["item_index"]
+
+    try:
+        decoded = read_xdf_table_core(
+            selected_xdf,
+            selected_bin,
+            item_index,
+            item_type="all",
+        )
+    except Exception as exc:
+        st.error(f"Map decoding failed: {exc}")
+        st.stop()
+
+    title = decoded.get("title") or "Untitled map"
+    x_values = decoded["x_axis"]["values"]
+    y_values = decoded["y_axis"]["values"]
+    original_matrix = decoded["z_matrix"]
+    x_meta = decoded["x_axis"]["metadata"]
+    y_meta = decoded["y_axis"]["metadata"]
+    z_meta = decoded["z_axis"]["metadata"]
+
+    st.subheader(f"Proposal workspace — {title}")
+    st.warning(
+        "Editing below changes only an in-memory preview. "
+        "Saving creates a JSON audit record; the BIN remains untouched."
+    )
+
+    proposal_title = st.text_input(
+        "Proposal title",
+        value=f"Calibration proposal: {title}",
+    )
+    rationale = st.text_area(
+        "Overall rationale",
+        placeholder="Explain the objective, evidence and expected effect.",
+    )
+    created_by = st.text_input("Created by", value="user")
+
+    original_df = matrix_dataframe(
+        original_matrix,
+        x_values,
+        y_values,
+        x_meta.get("units"),
+        y_meta.get("units"),
+    )
+
+    st.write("Edit the calibrated values in the table:")
+    edited_df = st.data_editor(
+        original_df,
+        use_container_width=True,
+        key=(
+            f"proposal_editor_{selected_xdf}_{selected_bin}_{item_index}"
+        ),
+    )
+
+    proposed_matrix = [
+        [float(value) for value in row]
+        for row in edited_df.to_numpy().tolist()
+    ]
+
+    changes = []
+
+    for row_index, (original_row, proposed_row) in enumerate(
+        zip(original_matrix, proposed_matrix)
+    ):
+        for column_index, (current_value, proposed_value) in enumerate(
+            zip(original_row, proposed_row)
+        ):
+            if abs(float(proposed_value) - float(current_value)) > 1e-9:
+                changes.append(
+                    {
+                        "row_index": row_index,
+                        "column_index": column_index,
+                        "current_value": float(current_value),
+                        "proposed_value": float(proposed_value),
+                        "reason": rationale.strip(),
+                    }
+                )
+
+    col_validate, col_reset = st.columns(2)
+
+    with col_validate:
+        validate_clicked = st.button(
+            "Validate proposal",
+            type="primary",
+            use_container_width=True,
+        )
+
+    with col_reset:
+        if st.button("Clear proposal preview", use_container_width=True):
+            st.session_state.pop("proposal_preview", None)
+            st.rerun()
+
+    if validate_clicked:
+        if not changes:
+            st.warning("No map values have been changed.")
+        else:
+            try:
+                proposal = build_map_proposal_core(
+                    xdf_name=selected_xdf,
+                    bin_name=selected_bin,
+                    item_index=item_index,
+                    changes=changes,
+                    item_type="all",
+                    title=proposal_title,
+                    rationale=rationale,
+                    created_by=created_by,
+                )
+                st.session_state.proposal_preview = proposal
+            except Exception as exc:
+                st.error(f"Proposal validation failed: {exc}")
+
+    proposal = st.session_state.get("proposal_preview")
+
+    if proposal is not None:
+        validation = proposal["validation"]
+
+        col1, col2, col3, col4 = st.columns(4)
+        col1.metric("Changes", validation["change_count"])
+        col2.metric("Warnings", validation["warning_count"])
+        col3.metric("Status", proposal["status"])
+        col4.metric("BIN modified", "No")
+
+        tab_changes, tab_preview, tab_warnings, tab_json = st.tabs(
+            ["Changes", "Preview", "Warnings", "JSON"]
+        )
+
+        with tab_changes:
+            st.dataframe(
+                pd.DataFrame(proposal["changes"]),
+                use_container_width=True,
+            )
+
+        with tab_preview:
+            proposal_matrix = proposal["map"]["proposed_matrix"]
+
+            if len(y_values) == 1:
+                figure = go.Figure()
+                figure.add_trace(
+                    go.Scatter(
+                        x=x_values,
+                        y=original_matrix[0],
+                        mode="lines+markers",
+                        name="Current BIN",
+                    )
+                )
+                figure.add_trace(
+                    go.Scatter(
+                        x=x_values,
+                        y=proposal_matrix[0],
+                        mode="lines+markers",
+                        name="Proposed",
+                    )
+                )
+                figure.update_layout(
+                    xaxis_title=x_meta.get("units") or "X",
+                    yaxis_title=z_meta.get("units") or "Value",
+                )
+                st.plotly_chart(figure, use_container_width=True)
+            else:
+                difference_matrix = [
+                    [
+                        float(proposal_matrix[row][column])
+                        - float(original_matrix[row][column])
+                        for column in range(len(x_values))
+                    ]
+                    for row in range(len(y_values))
+                ]
+
+                figure = px.imshow(
+                    difference_matrix,
+                    x=x_values,
+                    y=y_values,
+                    aspect="auto",
+                    text_auto=True,
+                    color_continuous_scale="RdBu",
+                    color_continuous_midpoint=0,
+                    title="Proposed difference",
+                    labels={
+                        "x": x_meta.get("units") or "X",
+                        "y": y_meta.get("units") or "Y",
+                        "color": f"Δ {z_meta.get('units') or 'value'}",
+                    },
+                )
+                st.plotly_chart(figure, use_container_width=True)
+
+        with tab_warnings:
+            if validation["warnings"]:
+                st.dataframe(
+                    pd.DataFrame(validation["warnings"]),
+                    use_container_width=True,
+                )
+            else:
+                st.success("No mechanical review warnings were generated.")
+
+        with tab_json:
+            st.json(proposal)
+
+        save_clicked = st.button(
+            "Save draft proposal to audit folder",
+            use_container_width=True,
+        )
+
+        if save_clicked:
+            try:
+                result = save_map_proposal_core(proposal)
+                st.success(
+                    f"Saved proposal `{result['proposal_id']}`. "
+                    "No BIN was modified."
+                )
+                st.session_state.saved_proposal_id = result["proposal_id"]
+            except FileExistsError:
+                st.info("This proposal was already saved.")
+            except Exception as exc:
+                st.error(f"Proposal save failed: {exc}")
+
+    st.divider()
+    st.subheader("Saved proposals")
+
+    saved_proposals = list_map_proposals_core()
+
+    if not saved_proposals:
+        st.info("No saved proposals were found.")
+    else:
+        proposal_labels = [
+            (
+                f"{item['proposal_id']} — "
+                f"{item.get('status')} — "
+                f"{item.get('map_title') or '(untitled)'}"
+            )
+            for item in saved_proposals
+        ]
+
+        selected_saved_label = st.selectbox(
+            "Saved proposal",
+            options=proposal_labels,
+        )
+        saved_summary = saved_proposals[
+            proposal_labels.index(selected_saved_label)
+        ]
+        saved_proposal = read_map_proposal_core(
+            saved_summary["proposal_id"]
+        )
+
+        st.json(
+            {
+                "proposal_id": saved_proposal["proposal_id"],
+                "status": saved_proposal["status"],
+                "proposal_title": saved_proposal["proposal_title"],
+                "source": saved_proposal["source"],
+                "validation": saved_proposal["validation"],
+                "review_history": saved_proposal["review_history"],
+            }
+        )
+
+        if saved_proposal["status"] == "draft":
+            review_note = st.text_area(
+                "Review note",
+                key=f"review_note_{saved_proposal['proposal_id']}",
+            )
+            approve_col, reject_col = st.columns(2)
+
+            with approve_col:
+                if st.button(
+                    "Approve proposal record",
+                    use_container_width=True,
+                ):
+                    set_map_proposal_status_core(
+                        saved_proposal["proposal_id"],
+                        "approved",
+                        actor=created_by,
+                        note=review_note,
+                    )
+                    st.success(
+                        "Proposal record approved. No BIN was modified."
+                    )
+                    st.rerun()
+
+            with reject_col:
+                if st.button(
+                    "Reject proposal record",
+                    use_container_width=True,
+                ):
+                    set_map_proposal_status_core(
+                        saved_proposal["proposal_id"],
+                        "rejected",
+                        actor=created_by,
+                        note=review_note,
+                    )
+                    st.success(
+                        "Proposal record rejected. No BIN was modified."
+                    )
+                    st.rerun()
 
 else:
     if not comparison_bin:

@@ -16,6 +16,13 @@ from app.core.decoder import (
 )
 from app.core.comparison import compare_xdf_table_core
 from app.core.report import build_multi_map_report_core
+from app.core.proposals import (
+    build_map_proposal_core,
+    list_map_proposals_core,
+    read_map_proposal_core,
+    save_map_proposal_core,
+    set_map_proposal_status_core,
+)
 
 from app.core.files import (
     compare_bin_files_core,
@@ -240,6 +247,84 @@ def build_multi_map_report(
         item_indices=item_indices,
         maximum_maps=maximum_maps,
         change_tolerance=change_tolerance,
+    )
+
+
+@mcp.tool()
+def build_map_proposal(
+    xdf_name: str,
+    bin_name: str,
+    item_index: int,
+    changes: list[dict[str, Any]],
+    item_type: str = "all",
+    title: str | None = None,
+    rationale: str = "",
+    created_by: str = "user",
+    relative_change_warning_percent: float = 10.0,
+    neighbour_jump_warning_percent: float = 20.0,
+) -> dict[str, Any]:
+    """
+    Build and validate a structured map-change proposal in memory.
+
+    No BIN file is modified.
+    """
+    return build_map_proposal_core(
+        xdf_name=xdf_name,
+        bin_name=bin_name,
+        item_index=item_index,
+        changes=changes,
+        item_type=item_type,
+        title=title,
+        rationale=rationale,
+        created_by=created_by,
+        relative_change_warning_percent=relative_change_warning_percent,
+        neighbour_jump_warning_percent=neighbour_jump_warning_percent,
+    )
+
+
+@mcp.tool()
+def save_map_proposal(
+    proposal: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Save a validated proposal under audit/proposals.
+
+    No BIN file is modified.
+    """
+    return save_map_proposal_core(proposal)
+
+
+@mcp.tool()
+def list_map_proposals() -> list[dict[str, Any]]:
+    """List saved calibration proposal audit records."""
+    return list_map_proposals_core()
+
+
+@mcp.tool()
+def read_map_proposal(
+    proposal_id: str,
+) -> dict[str, Any]:
+    """Read one saved calibration proposal."""
+    return read_map_proposal_core(proposal_id)
+
+
+@mcp.tool()
+def set_map_proposal_status(
+    proposal_id: str,
+    new_status: str,
+    actor: str = "user",
+    note: str = "",
+) -> dict[str, Any]:
+    """
+    Approve or reject a proposal record.
+
+    This does not create or modify a BIN.
+    """
+    return set_map_proposal_status_core(
+        proposal_id=proposal_id,
+        new_status=new_status,
+        actor=actor,
+        note=note,
     )
 
 

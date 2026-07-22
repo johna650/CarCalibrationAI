@@ -95,9 +95,24 @@ def read_axis_raw_bytes(
         return binary_file.read(byte_count)
 
 
-def determine_axis_byte_order(axis_summary: dict[str, Any]) -> str:
+def determine_axis_byte_order(
+    axis_summary: dict[str, Any],
+) -> str:
+    """
+    Determine byte order from verified ME7/XDF storage rules.
+
+    Verified rules:
+    - 8-bit values are byte-order independent.
+    - mmedtypeflags 0x02 uses little-endian storage.
+    - Addressed, unflagged 16-bit axes in this ME7 XDF are decoded
+      as little-endian after verification against TunerPro.
+
+    Unknown formats are rejected rather than guessed.
+    """
     element_size_bits = axis_summary.get("element_size_bits")
     type_flags = axis_summary.get("type_flags")
+    address = axis_summary.get("address_decimal")
+    major_stride_bits = axis_summary.get("major_stride_bits")
 
     if element_size_bits == 8:
         return "little"
@@ -105,11 +120,21 @@ def determine_axis_byte_order(axis_summary: dict[str, Any]) -> str:
     if type_flags == "0x02":
         return "little"
 
+    if (
+        element_size_bits == 16
+        and type_flags is None
+        and address is not None
+        and major_stride_bits in {16, -16, 0}
+    ):
+        return "little"
+
     raise ValueError(
         f"Byte order has not been verified for axis "
         f"'{axis_summary.get('axis_id')}', "
         f"element size {element_size_bits}, "
-        f"type flags {type_flags!r}."
+        f"type flags {type_flags!r}, "
+        f"address {address!r}, "
+        f"major stride {major_stride_bits!r}."
     )
 
 
